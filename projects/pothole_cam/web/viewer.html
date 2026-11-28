@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pothole viewer</title>
+<style>
+  :root { --bg: #141415; --panel: #1c1c1e; --text: #ededed; --muted: #a1a1a6;
+          --amber: #f5a524; --bad: #e5484d; }
+  body { margin: 0; padding: 24px; background: var(--bg); color: var(--text);
+         font: 15px/1.5 system-ui, sans-serif; }
+  h1 { font-size: 20px; font-weight: 500; margin: 0 0 16px; }
+  #stage { width: 480px; max-width: 100%; aspect-ratio: 1; background: #000; border-radius: 6px;
+           position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+  #video { position: absolute; inset: 0; }
+  #msg { color: var(--muted); position: relative; z-index: 1; text-align: center; padding: 16px; }
+  #status { margin-top: 12px; color: var(--muted); }
+  .live { color: var(--amber) !important; } .bad { color: var(--bad) !important; }
+  button { padding: 10px 20px; border-radius: 6px; border: 1px solid var(--text);
+           background: var(--text); color: var(--bg); font: inherit; cursor: pointer; }
+</style>
+</head>
+<body>
+<h1>Pothole viewer</h1>
+<div id="stage">
+  <div id="video"></div>
+  <div id="msg"><button id="join">Tap to join</button></div>
+</div>
+<div id="status">Not joined</div>
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/agora-rtc-sdk-ng@4.23.4/AgoraRTC_N-production.js"></script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const cfg = window.POTHOLE_CONFIG;
+const cfgOk = cfg && typeof cfg.agoraAppId === "string" && cfg.agoraAppId &&
+              !cfg.agoraAppId.startsWith("replace-") && cfg.channel;
+const status = (text, cls) => { $("status").textContent = text; $("status").className = cls || ""; };
+const msg = (text) => { $("msg").textContent = text; $("msg").style.display = text ? "block" : "none"; };
+
+if (!cfgOk) msg("Missing or placeholder web/config.js. Copy config.example.js to config.js and fill in the Agora App ID and channel.");
+else if (!window.AgoraRTC) msg("Agora Web SDK failed to load. Check the network connection.");
+
+let client = null;
+let host = null;
+
+async function join() {
+  msg("Joining");
+  try {
+    AgoraRTC.setLogLevel(3);
+    client = AgoraRTC.createClient({ mode: "live", codec: "vp8" });
+    await client.setClientRole("audience");
+    client.on("user-published", async (user, mediaType) => {
+      await client.subscribe(user, mediaType);
+      if (mediaType === "video") {
+        host = user.uid;
+        msg("");
+        user.videoTrack.play($("video"), { fit: "contain" });
+        status("Live", "live");
+      } else if (mediaType === "audio") {
+        user.audioTrack.play();
+      }
+    });
+    client.on("user-unpublished", (user, mediaType) => {
+      if (mediaType === "video" && user.uid === host) {
+        host = null;
+        msg("Waiting for the broadcast");
+        status("Waiting", "");
+      }
+    });
+    client.on("user-left", (user) => {
+      if (user.uid === host) { host = null; msg("Waiting for the broadcast"); status("Waiting", ""); }
+    });
+    client.on("connection-state-change", (cur) => {
+      if (cur === "RECONNECTING") status("Reconnecting", "bad");
+      else if (cur === "CONNECTED") status(host ? "Live" : "Waiting", host ? "live" : "");
+    });
+    await client.join(cfg.agoraAppId, cfg.channel, cfg.agoraToken || null, null);
+    if (!host) { msg("Waiting for the broadcast"); status("Joined, waiting", ""); }
+  } catch (err) {
+    msg("");
+    status(`${(err && err.code) || "ERROR"}: ${(err && err.message) || String(err)}`, "bad");
+    $("msg").innerHTML = ""; $("msg").style.display = "block";
+    const b = document.createElement("button"); b.textContent = "Try again"; b.onclick = join;
+    $("msg").appendChild(b);
+    try { if (client) await client.leave(); } catch {}
+    client = null;
+  }
+}
+$("join").addEventListener("click", join);
+window.addEventListener("beforeunload", () => { if (client) client.leave(); });
+</script>
+</body>
+</html>

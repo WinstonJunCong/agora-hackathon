@@ -1,0 +1,14 @@
+menu "Pothole inference"
+
+config POTHOLE_MODEL_ID
+    string "Roboflow model id/version"
+    default "new-pothole-detection/1"
+    help
+        Hosted model at serverless.roboflow.com. Selection notes: README.md.
+
+config POTHOLE_INFER_INTERVAL_MS
+    int "Minimum interval between model requests (ms)"
+    default 1000
+    range 500 10000
+
+endmenu

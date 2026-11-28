@@ -1,0 +1,16 @@
+menu "Camera preview orientation"
+
+config POTHOLE_CAMERA_ROTATE_180
+    bool "Rotate the camera image 180 degrees"
+    default n
+    help
+        Turn the preview (and the frames sent to the model) upside down.
+
+config POTHOLE_CAMERA_MIRROR
+    bool "Mirror the camera image left-right"
+    default y
+    help
+        The kit's camera produces a mirrored image relative to the BSP
+        example orientation; mirroring restores a true view of the scene.
+
+endmenu

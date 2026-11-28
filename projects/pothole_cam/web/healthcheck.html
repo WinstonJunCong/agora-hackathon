@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agora health check</title>
+<style>
+  body { margin: 0; padding: 24px; background: #141415; color: #ededed;
+         font: 16px/1.5 system-ui, sans-serif; }
+  .row { display: flex; gap: 12px; padding: 8px 0; border-bottom: 1px solid #ededed14; }
+  .k { color: #a1a1a6; width: 140px; }
+  .ok { color: #4cc38a; } .bad { color: #e5484d; }
+</style>
+</head>
+<body>
+<h1 style="font-size:20px;font-weight:500;margin:0 0 16px">Agora health check</h1>
+<div class="row"><span class="k">Config</span><span id="config">Checking</span></div>
+<div class="row"><span class="k">SDK</span><span id="sdk">Checking</span></div>
+<div class="row"><span class="k">Join channel</span><span id="join">Waiting</span></div>
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/agora-rtc-sdk-ng@4.23.4/AgoraRTC_N-production.js"></script>
+<script>
+  // Joins the configured channel once and leaves; never displays the App ID.
+  const show = (id, text, ok) => {
+    const el = document.getElementById(id);
+    el.textContent = text;
+    el.className = ok === undefined ? "" : ok ? "ok" : "bad";
+  };
+  (async () => {
+    const cfg = window.POTHOLE_CONFIG;
+    if (!cfg || !cfg.agoraAppId || cfg.agoraAppId.startsWith("replace-with")) {
+      show("config", "Missing web/config.js or App ID", false);
+      return;
+    }
+    show("config", `App ID set (${cfg.agoraAppId.length} chars), channel "${cfg.channel}"`, true);
+    if (!window.AgoraRTC) {
+      show("sdk", "Agora Web SDK failed to load", false);
+      return;
+    }
+    AgoraRTC.setLogLevel(3);
+    show("sdk", `Loaded ${AgoraRTC.VERSION}`, true);
+    const client = AgoraRTC.createClient({ mode: "rtc", codec: "vp8" });
+    const started = performance.now();
+    try {
+      const uid = await client.join(cfg.agoraAppId, cfg.channel, cfg.agoraToken || null, null);
+      const ms = Math.round(performance.now() - started);
+      show("join", `Joined as uid ${uid} in ${ms} ms`, true);
+      await client.leave();
+      document.title = "Agora health check: OK";
+    } catch (err) {
+      show("join", `${err.code || "ERROR"}: ${err.message}`, false);
+      document.title = "Agora health check: FAILED";
+    }
+  })();
+</script>
+</body>
+</html>

@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pothole relay</title>
+<style>
+  :root { --bg: #141415; --panel: #1c1c1e; --line: #ededed14; --text: #ededed;
+          --muted: #a1a1a6; --amber: #f5a524; --bad: #e5484d; --ok: #4cc38a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: var(--bg); color: var(--text);
+         font: 15px/1.5 system-ui, sans-serif; }
+  h1 { font-size: 20px; font-weight: 500; margin: 0 0 16px; }
+  .wrap { display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-start; }
+  canvas { width: 480px; max-width: 100%; aspect-ratio: 1; background: #000; border-radius: 6px; display: block; }
+  .side { flex: 1; min-width: 260px; max-width: 420px; }
+  .row { display: flex; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .k { color: var(--muted); width: 110px; flex: none; }
+  label { display: block; color: var(--muted); margin-bottom: 4px; }
+  input { width: 100%; padding: 8px 10px; background: var(--panel); color: var(--text);
+          border: 1px solid #ededed2a; border-radius: 6px; font: inherit; }
+  .buttons { display: flex; gap: 8px; margin: 16px 0; }
+  button { padding: 8px 16px; border-radius: 6px; border: 1px solid #ededed2a;
+           background: var(--panel); color: var(--text); font: inherit; cursor: pointer; }
+  button:disabled { opacity: .4; cursor: default; }
+  button.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .muted { color: var(--muted); }
+  .live { color: var(--amber); }
+  #notice { display: none; padding: 12px; border: 1px solid var(--bad); border-radius: 6px; margin-bottom: 16px; }
+</style>
+</head>
+<body>
+<h1>Pothole relay</h1>
+<div id="notice"></div>
+<div class="wrap">
+  <canvas id="out" width="480" height="480"></canvas>
+  <div class="side">
+    <label for="addr">Device address</label>
+    <input id="addr" spellcheck="false" autocomplete="off">
+    <div class="row"><span class="k">Device</span><span id="device" class="muted">Connecting</span></div>
+    <div class="row"><span class="k">Detections</span><span id="dets" class="muted">Waiting</span></div>
+    <div class="row"><span class="k">Broadcast</span><span id="live" class="muted">Off air</span></div>
+    <div class="row"><span class="k">Microphone</span><span id="mic" class="muted">Not started</span></div>
+    <div class="row"><span class="k">Channel</span><span id="chan" class="muted"></span></div>
+    <div class="buttons">
+      <button id="go" class="primary">Go live</button>
+      <button id="stop" disabled>Stop</button>
+    </div>
+  </div>
+</div>
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/agora-rtc-sdk-ng@4.23.4/AgoraRTC_N-production.js"></script>
+<script>
+"use strict";
+const STALE_MS = 3000, FRAME_MS = 100, DET_MS = 250, FETCH_TIMEOUT = 2000;
+const AMBER = "#F5A524";
+const $ = (id) => document.getElementById(id);
+const setText = (id, text, cls) => { const el = $(id); el.textContent = text; el.className = cls || ""; };
+
+// ---- config --------------------------------------------------------------
+const cfg = window.POTHOLE_CONFIG;
+const cfgOk = cfg && typeof cfg.agoraAppId === "string" && cfg.agoraAppId &&
+              !cfg.agoraAppId.startsWith("replace-") && cfg.channel;
+function notice(msg) { const n = $("notice"); n.textContent = msg; n.style.display = msg ? "block" : "none"; }
+if (!cfgOk) notice("Missing or placeholder web/config.js. Copy config.example.js to config.js and fill in the Agora App ID and channel.");
+if (!window.AgoraRTC) notice("Agora Web SDK failed to load. Check the network connection.");
+$("addr").value = (cfg && cfg.deviceAddress) || "http://192.168.43.50";
+$("chan").textContent = cfg && cfg.channel ? cfg.channel : "Not set";
+const base = () => $("addr").value.trim().replace(/\/+$/, "");
+
+// ---- device polling ------------------------------------------------------
+async function get(path) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), FETCH_TIMEOUT);
+  try {
+    const r = await fetch(base() + path, { mode: "cors", cache: "no-store", signal: ctl.signal });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return r;
+  } finally { clearTimeout(t); }
+}
+
+let frame = null;            // ImageBitmap
+let frameOk = false, detOk = false;
+let det = null, detAt = 0;   // last detections JSON and when it arrived
+let wasActive = false;
+
+async function pollFrame() {
+  try {
+    const bmp = await createImageBitmap(await (await get("/frame.jpg")).blob());
+    if (frame) frame.close();
+    frame = bmp; frameOk = true;
+  } catch { frameOk = false; }
+  updateDevice();
+  setTimeout(pollFrame, frameOk ? FRAME_MS : 1000);
+}
+
+async function pollDet() {
+  try {
+    det = await (await get("/detections.json")).json();
+    detAt = performance.now(); detOk = true;
+  } catch { detOk = false; }
+  updateDevice();
+  setTimeout(pollDet, detOk ? DET_MS : 1000);
+}
+
+function updateDevice() {
+  if (frameOk && detOk) setText("device", "Connected", "ok");
+  else if (frameOk || detOk) setText("device", frameOk ? "Frames only, detections unreachable" : "Detections only, frames unreachable", "bad");
+  else setText("device", "Unreachable, retrying", "bad");
+}
+$("addr").addEventListener("change", () => { frameOk = detOk = false; det = null; setText("device", "Connecting", "muted"); });
+
+function state() {
+  if (!det) return { stale: true, status: detOk ? "connecting" : "unreachable", boxes: [] };
+  const age = (det.age_ms || 0) + (performance.now() - detAt);
+  const stale = age > STALE_MS;
+  const thr = typeof det.threshold === "number" ? det.threshold : 0.5;
+  const boxes = stale || det.status !== "online" ? [] :
+    (det.detections || []).filter((d) => d.confidence >= thr);
+  return { stale, status: det.status || "unknown", boxes };
+}
+
+// ---- composition ---------------------------------------------------------
+const canvas = $("out"), g = canvas.getContext("2d");
+function draw() {
+  const W = canvas.width, H = canvas.height;
+  const s = state();
+  g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
+  if (frame && frameOk) g.drawImage(frame, 0, 0, W, H);
+  else {
+    g.fillStyle = "#a1a1a6"; g.font = "16px system-ui, sans-serif"; g.textAlign = "center";
+    g.fillText("Device unreachable", W / 2, H / 2); g.textAlign = "start";
+  }
+  const fw = (det && det.frame && det.frame.width) || 480, fh = (det && det.frame && det.frame.height) || 480;
+  const sx = W / fw, sy = H / fh;
+  g.font = "600 14px system-ui, sans-serif";
+  for (const b of s.boxes) {
+    const x = b.x * sx, y = b.y * sy, w = b.w * sx, h = b.h * sy;
+    g.strokeStyle = AMBER; g.lineWidth = 4; g.strokeRect(x, y, w, h);
+    const tag = Math.round(b.confidence * 100) + "%";
+    const tw = g.measureText(tag).width + 10, ty = y - 22 < 34 ? y + h : y - 22;
+    g.fillStyle = AMBER; g.fillRect(x - 2, ty, tw, 22);
+    g.fillStyle = "#141415"; g.fillText(tag, x + 3, ty + 16);
+  }
+  // banner
+  const active = s.boxes.length > 0;
+  g.fillStyle = active ? AMBER : "rgba(20,20,21,0.82)"; g.fillRect(0, 0, W, 34);
+  g.fillStyle = active ? "#141415" : "#ededed"; g.font = "600 15px system-ui, sans-serif";
+  let text;
+  if (s.stale) text = det ? `Stale, ${s.status}` : (detOk ? "Connecting" : "Device unreachable");
+  else if (s.status !== "online") text = `Device ${s.status}`;
+  else text = active ? `${s.boxes.length} pothole${s.boxes.length > 1 ? "s" : ""}` : "Road clear";
+  g.fillText(text, 12, 23);
+  if (live) { g.textAlign = "right"; g.fillText("Live", W - 12, 23); g.textAlign = "start"; }
+  setText("dets", text, active ? "live" : s.stale || s.status !== "online" ? "bad" : "");
+  // alert edge: cleared -> active
+  if (active && !wasActive) playAlert();
+  wasActive = active;
+}
+setInterval(draw, 1000 / 15);
+
+// ---- audio ---------------------------------------------------------------
+let actx = null, mixDest = null, micStream = null;
+function playAlert() {
+  if (!actx || !mixDest) return;
+  const t = actx.currentTime;
+  const osc = actx.createOscillator(), gain = actx.createGain();
+  osc.type = "sine"; osc.frequency.setValueAtTime(880, t); osc.frequency.setValueAtTime(660, t + 0.15);
+  gain.gain.setValueAtTime(0.0001, t);
+  gain.gain.exponentialRampToValueAtTime(0.5, t + 0.02);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
+  osc.connect(gain); gain.connect(mixDest); gain.connect(actx.destination);
+  osc.start(t); osc.stop(t + 0.4);
+}
+
+// ---- Agora ---------------------------------------------------------------
+let client = null, videoTrack = null, audioTrack = null, live = false;
+function agoraError(err) {
+  return `${(err && err.code) || "ERROR"}: ${(err && err.message) || String(err)}`;
+}
+
+async function goLive() {
+  if (!cfgOk || !window.AgoraRTC) { setText("live", "Cannot start, see message above", "bad"); return; }
+  $("go").disabled = true;
+  setText("live", "Joining", "muted");
+  try {
+    actx = new AudioContext();
+    await actx.resume();
+    mixDest = actx.createMediaStreamDestination();
+    try {
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      actx.createMediaStreamSource(micStream).connect(mixDest);
+      setText("mic", "On", "ok");
+    } catch (e) {
+      micStream = null;
+      setText("mic", "Mic unavailable, alert tone only", "bad");
+    }
+    AgoraRTC.setLogLevel(3);
+    client = AgoraRTC.createClient({ mode: "live", codec: "vp8" });
+    await client.setClientRole("host");
+    await client.join(cfg.agoraAppId, cfg.channel, cfg.agoraToken || null, null);
+    videoTrack = AgoraRTC.createCustomVideoTrack({ mediaStreamTrack: canvas.captureStream(15).getVideoTracks()[0] });
+    audioTrack = AgoraRTC.createCustomAudioTrack({ mediaStreamTrack: mixDest.stream.getAudioTracks()[0] });
+    await client.publish([videoTrack, audioTrack]);
+    live = true;
+    setText("live", "Live", "live");
+    $("stop").disabled = false;
+  } catch (err) {
+    setText("live", agoraError(err), "bad");
+    await teardown();
+    $("go").disabled = false;
+  }
+}
+
+async function teardown() {
+  live = false;
+  try { if (client && (videoTrack || audioTrack)) await client.unpublish(); } catch {}
+  try { if (client) await client.leave(); } catch {}
+  for (const t of [videoTrack, audioTrack]) { try { t && t.close(); } catch {} }
+  videoTrack = audioTrack = client = null;
+  if (micStream) micStream.getTracks().forEach((t) => t.stop());
+  micStream = null;
+  if (actx) { try { await actx.close(); } catch {} }
+  actx = mixDest = null;
+}
+
+async function stop() {
+  $("stop").disabled = true;
+  const hadMic = !!micStream;
+  await teardown();
+  setText("live", "Off air", "muted");
+  setText("mic", hadMic ? "Released" : "Not started", "muted");
+  $("go").disabled = false;
+}
+
+$("go").addEventListener("click", goLive);
+$("stop").addEventListener("click", stop);
+window.addEventListener("beforeunload", () => { teardown(); });
+pollFrame(); pollDet();
+</script>
+</body>
+</html>
